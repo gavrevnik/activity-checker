@@ -1,4 +1,4 @@
-import { it, expect } from "vitest";
+import { it, expect, vi } from "vitest";
 import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -185,6 +185,44 @@ it("locks concurrent sends, rejects corrupt receipt and never auto-clears stale 
     await rm(root, { recursive: true, force: true });
   }
 });
+it("uses only the dedicated digest credentials and verifies the private chat without sending", async () => {
+  const digestToken = "654321:synthetic_digest_test_token";
+  const client = vi.fn(() => ({
+    verify: async () => ({ username: "digest_fixture_bot", chatId: "12345" }),
+    sendText: vi.fn(),
+  }));
+  const readKeychain = vi.fn();
+  const deps = {
+    purpose: "jobs-digest" as const,
+    secrets,
+    client,
+    readKeychain,
+  };
+  await expect(createOwnerBotService(deps).verify()).rejects.toThrow(
+    "Настройте",
+  );
+  const digest = createOwnerBotService({
+    ...deps,
+    secrets: () => ({
+      ...secrets(),
+      TELEGRAM_JOBS_DIGEST_BOT_TOKEN: digestToken,
+      TELEGRAM_JOBS_DIGEST_BOT_USERNAME: "@digest_fixture_bot",
+    }),
+  });
+  expect(await digest.verify()).toMatchObject({
+    configured: true,
+    verified: true,
+    botUsername: "digest_fixture_bot",
+    credentialStorage: "environment",
+  });
+  expect(client).toHaveBeenCalledExactlyOnceWith({
+    token: digestToken,
+    username: "digest_fixture_bot",
+    ownerChatId: "12345",
+  });
+  expect(client.mock.results[0].value.sendText).not.toHaveBeenCalled();
+  expect(readKeychain).not.toHaveBeenCalled();
+});
 it("MCP advertises send as write/idempotent, fixed recipient and no auto send on status/list", async () => {
   const root = await mkdtemp(join(tmpdir(), "bot-mcp-test-"));
   const client = new Client({ name: "bot-fixture", version: "1" });
@@ -199,6 +237,8 @@ it("MCP advertises send as write/idempotent, fixed recipient and no auto send on
       TELEGRAM_BOT_USERNAME: "fixture_bot",
       TELEGRAM_BOT_OWNER_CHAT_ID: "12345",
       TELEGRAM_BOT_TOKEN: token,
+      TELEGRAM_JOBS_DIGEST_BOT_USERNAME: "digest_fixture_bot",
+      TELEGRAM_JOBS_DIGEST_BOT_TOKEN: "654321:synthetic_digest_test_token",
     },
   });
   try {
@@ -223,6 +263,22 @@ it("MCP advertises send as write/idempotent, fixed recipient and no auto send on
       ownerChatId: "12345",
     });
     expect(JSON.stringify(status)).not.toContain(token);
+    const digestStatus = await client.callTool({
+      name: "telegram_jobs_digest_bot_status",
+      arguments: {},
+    });
+    expect(digestStatus.structuredContent).toMatchObject({
+      configured: true,
+      verified: false,
+      botUsername: "digest_fixture_bot",
+      ownerChatId: "12345",
+    });
+    const digestSend = tools.tools.find(
+      (t) => t.name === "telegram_send_jobs_digest_to_owner",
+    )!;
+    expect(digestSend.inputSchema.properties).toEqual(
+      send.inputSchema.properties,
+    );
     const rejected = await client.callTool({
       name: "telegram_send_message_to_owner",
       arguments: { requestId: randomUUID(), text: "test", confirmed: false },

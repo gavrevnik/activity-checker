@@ -127,7 +127,8 @@ export class TelegramEvents {
     });
   }
   profileFingerprint() {
-    const { updatedAt: _updatedAt, ...profile } = this.store.profile();
+    const { updatedAt: _updatedAt, source: _source, ...profile } =
+      this.store.profile();
     return digest(userProfileSchema.parse(profile));
   }
   view(scopeId: string, now = new Date()): TelegramEventsView {

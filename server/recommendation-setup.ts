@@ -6,6 +6,7 @@ export function prepareRecommendationTelegramSources(
   store: Store,
   scopeId: string,
   knowledgeRoot?: string,
+  selectedIds?: ReadonlySet<string>,
 ) {
   const scope = store.scope(scopeId);
   const catalog = recommendationSearchSources(
@@ -15,7 +16,13 @@ export function prepareRecommendationTelegramSources(
     knowledgeRoot,
   );
   if (catalog.warning) throw Error(catalog.warning);
-  const channels = catalog.telegram.filter((item) => item.enabled);
+  const channels = catalog.telegram.filter(
+    (item) => item.enabled && (!selectedIds || selectedIds.has(item.id)),
+  );
+  if (selectedIds && channels.length !== selectedIds.size)
+    throw Error(
+      "Не все выбранные Telegram-источники доступны в этой географии.",
+    );
   const result = store.ingest(
     store.source("source-telegram"),
     channels.map((channel) => {
@@ -35,7 +42,11 @@ export function prepareRecommendationTelegramSources(
           tags: ["telegram", "recommendation-source"],
           url: `https://t.me/${username}`,
           externalId: `knowledge:${channel.id}`,
-          knownIds: { telegram_username: username },
+          knownIds: {
+            telegram_username: username,
+            ...(channel.telegramPeer ? { telegram: channel.telegramPeer } : {}),
+          },
+          ...(channel.audience ? { memberCount: channel.audience.count } : {}),
         },
         raw: {
           externalId: `knowledge:${channel.id}`,
@@ -44,6 +55,7 @@ export function prepareRecommendationTelegramSources(
           payload: {
             knowledgeSourceId: channel.id,
             knowledgeRevision: catalog.knowledgeRevision,
+            ...(channel.audience ? { audience: channel.audience } : {}),
           },
         },
       };

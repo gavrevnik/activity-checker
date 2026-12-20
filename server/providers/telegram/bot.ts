@@ -36,6 +36,7 @@ type Dependencies = {
   secrets?: typeof readSecrets;
   readKeychain?: (service: string, account: string) => Promise<string>;
   client?: typeof createTelegramBotClient;
+  purpose?: "jobs-digest";
 };
 
 async function readKeychain(service: string, account: string) {
@@ -59,6 +60,15 @@ export function createOwnerBotService(deps: Dependencies = {}) {
   const root = resolve(deps.root ?? process.cwd());
   function config() {
     const s = (deps.secrets ?? readSecrets)();
+    if (deps.purpose === "jobs-digest") {
+      return {
+        token: s.TELEGRAM_JOBS_DIGEST_BOT_TOKEN,
+        username: s.TELEGRAM_JOBS_DIGEST_BOT_USERNAME?.replace(/^@/, ""),
+        chatId: s.TELEGRAM_BOT_OWNER_CHAT_ID,
+        service: undefined,
+        account: undefined,
+      };
+    }
     return {
       token: s.TELEGRAM_BOT_TOKEN,
       service: s.TELEGRAM_BOT_KEYCHAIN_SERVICE,
@@ -67,14 +77,13 @@ export function createOwnerBotService(deps: Dependencies = {}) {
       chatId: s.TELEGRAM_BOT_OWNER_CHAT_ID,
     };
   }
+  function configured(c: ReturnType<typeof config>) {
+    return !!(c.username && c.chatId && (c.token || (c.service && c.account)));
+  }
   function status() {
     const c = config();
     return {
-      configured: !!(
-        c.username &&
-        c.chatId &&
-        (c.token || (c.service && c.account))
-      ),
+      configured: configured(c),
       botUsername: c.username ?? null,
       ownerChatId: c.chatId ?? null,
       credentialStorage: c.token
@@ -86,16 +95,36 @@ export function createOwnerBotService(deps: Dependencies = {}) {
       note: "Локальная конфигурация; без чтения токена и запросов к Telegram. Только личный чат владельца, по явной просьбе; входящие сообщения не читаются.",
     };
   }
-  async function send(input: unknown) {
-    const args = botSendSchema.parse(input);
-    const c = config();
-    if (!status().configured)
+  function validateConfig(c: ReturnType<typeof config>) {
+    if (!configured(c))
       throw new Error(
         "Настройте Telegram Bot credential, username и личный chat ID.",
       );
-    // Validate target configuration before touching credentials or the network.
     if (!/^[1-9]\d{0,15}$/.test(c.chatId!))
       throw new Error("Разрешён только настроенный личный chat ID.");
+  }
+  async function clientFor(c: ReturnType<typeof config>, text?: string) {
+    const token =
+      c.token ||
+      (await (deps.readKeychain ?? readKeychain)(c.service!, c.account!));
+    if (text?.includes(token))
+      throw new Error("Текст содержит токен бота; отправка отменена.");
+    return (deps.client ?? createTelegramBotClient)({
+      token,
+      username: c.username!,
+      ownerChatId: c.chatId!,
+    });
+  }
+  async function verify() {
+    const c = config();
+    validateConfig(c);
+    await (await clientFor(c)).verify();
+    return { ...status(), verified: true };
+  }
+  async function send(input: unknown) {
+    const args = botSendSchema.parse(input);
+    const c = config();
+    validateConfig(c);
     const fingerprint = createHash("sha256")
       .update(JSON.stringify([c.username!.toLowerCase(), c.chatId, args.text]))
       .digest("hex");
@@ -119,16 +148,7 @@ export function createOwnerBotService(deps: Dependencies = {}) {
     }
     const previous = await existing();
     if (previous) return previous;
-    const token =
-      c.token ||
-      (await (deps.readKeychain ?? readKeychain)(c.service!, c.account!));
-    if (args.text.includes(token))
-      throw new Error("Текст содержит токен бота; отправка отменена.");
-    const client = (deps.client ?? createTelegramBotClient)({
-      token,
-      username: c.username!,
-      ownerChatId: c.chatId!,
-    });
+    const client = await clientFor(c, args.text);
     await mkdir(directory, { recursive: true, mode: 0o700 });
     const lockPath = join(directory, "send.lock");
     let lock;
@@ -191,5 +211,5 @@ export function createOwnerBotService(deps: Dependencies = {}) {
       await rm(lockPath);
     }
   }
-  return { status, send };
+  return { status, verify, send };
 }

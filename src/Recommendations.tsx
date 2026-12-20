@@ -30,6 +30,11 @@ import { localDay, eventDateLabel } from "../shared/dates";
 import {
   calendarGroupLabels as groupLabels,
   calendarGroups,
+  activityTraits,
+  matchesActivityFilters,
+  concertFilters,
+  concertYear,
+  recommendationKinds,
   recommendationGroups,
   remainingWeek,
   nextWeek,
@@ -169,6 +174,7 @@ export function RecommendationCard({
   day?: string;
   onOpen?: () => void;
 } & RecommendationActions) {
+  const traits = activityTraits(item);
   return (
     <article
       className={`recommendation-card rec-${item.group} ${onOpen ? "rec-card-compact" : ""} ${isFavorite?.(item) ? "rec-is-favorite" : ""}`}
@@ -216,6 +222,21 @@ export function RecommendationCard({
         )}
       </h3>
       <p>{onOpen ? descriptionPreview(item.description) : item.description}</p>
+      {!onOpen &&
+        (traits.language ||
+          traits.signals.length > 0 ||
+          (traits.walk && item.group !== "walks")) && (
+          <div className="rec-traits">
+            {traits.walk && item.group !== "walks" && (
+              <span>Пешая прогулка</span>
+            )}
+            {traits.language && <span>{traits.language}</span>}
+            {traits.social === "high" && <strong>Удобно познакомиться</strong>}
+            {traits.signals.map((label) => (
+              <span key={label}>{label}</span>
+            ))}
+          </div>
+        )}
       <footer>
         {item.group === "personal" ? (
           <span className="muted">Моё событие</span>
@@ -547,9 +568,7 @@ export function RecommendationYear({
   return (
     <div className="rec-months">
       {!items.length && (
-        <Empty>
-          Подходящих предстоящих концертов и фестивалей на 2026 год пока нет.
-        </Empty>
+        <Empty>Нет предстоящих событий с выбранными фильтрами.</Empty>
       )}
       {months.map((month) => (
         <section key={month} className="rec-month">
@@ -636,6 +655,27 @@ export function RecommendationSourcesList({
               </span>
             )}
           </div>
+          {source.audience && (
+            <small>
+              Участников на {source.audience.checkedOn} ·{" "}
+              {source.audience.count.toLocaleString("ru-RU")}
+            </small>
+          )}
+          {source.forumTopic && (
+            <small>
+              Тема встреч ·{" "}
+              <External href={source.url + "/" + source.forumTopic.id}>
+                {source.forumTopic.title}
+              </External>
+            </small>
+          )}
+          {source.telegramSearch && (
+            <small>
+              {source.telegramKind === "group" ? "Группа" : "Канал"} · Поиск по
+              сообщениям · {source.telegramSearch.queries.join(", ")}
+              {source.telegramSearch.checkOnEve && " · Проверять накануне"}
+            </small>
+          )}
           {source.venue && (
             <small>
               {source.venue.priority} ·{" "}
@@ -892,8 +932,7 @@ function RecommendationSettingsModal({
         <h2>Критерии рекомендаций</h2>
         <p className="muted">
           Для каждой группы — один промпт поиска и отбора. Новые критерии
-          применяются при следующем запуске модели, включая концерты и фестивали
-          2026 года.
+          применяются при следующем обновлении недельных и годовых подборок.
         </p>
         <form
           onSubmit={(e) => {
@@ -1082,9 +1121,14 @@ export function Recommendations({
   const [updateDetails, setUpdateDetails] = useState<string | null>(null);
   const [showHidden, setShowHidden] = useState(false);
   const [showRejected, setShowRejected] = useState(false);
+  const [showPending, setShowPending] = useState(false);
+  const [socialOnly, setSocialOnly] = useState(false);
+  const [accessibleOnly, setAccessibleOnly] = useState(false);
   const [addingPersonal, setAddingPersonal] = useState(false);
   const [visibilityBusy, setVisibilityBusy] = useState(false);
   const [favoriteBusy, setFavoriteBusy] = useState(false);
+  const year = concertYear(kind);
+  const [concertFilter, setConcertFilter] = useState<string>("");
   const [onlyFavorites, setOnlyFavorites] = useState(false);
   const [clockNow, setClockNow] = useState(() => new Date());
   const selectionRef = useRef("");
@@ -1140,6 +1184,9 @@ export function Recommendations({
       })),
   ].filter((row) => !recommendationExpired(row.item, clockNow, timeZone));
   const rejected = (view?.rejected || []).filter(
+    (item) => !recommendationExpired(item, clockNow, timeZone),
+  );
+  const pending = (snapshot?.pendingItems || []).filter(
     (item) => !recommendationExpired(item, clockNow, timeZone),
   );
   const favoriteKeys = new Set(
@@ -1265,8 +1312,11 @@ export function Recommendations({
   ];
   const items = calendarItems.filter(
     (item) =>
-      (kind === "concerts-2026" || groups.includes(item.group)) &&
-      (kind === "concerts-2026" || matchesStartHour(item)) &&
+      (year
+        ? !concertFilter ||
+          (item.group !== "personal" && item.tags.includes(concertFilter))
+        : matchesActivityFilters(item, groups, socialOnly, accessibleOnly) &&
+          matchesStartHour(item)) &&
       (!onlyFavorites || isFavorite(item)) &&
       !recommendationExpired(item, clockNow, timeZone) &&
       (!view ||
@@ -1277,7 +1327,7 @@ export function Recommendations({
   const copyRequest = async () => {
     try {
       await navigator.clipboard.writeText(
-        `Используй $activity-recommendations: обнови ${kind === "week" ? "рекомендации с сегодняшнего дня до воскресенья текущей недели и заодно на следующую календарную неделю (понедельник–воскресенье), используя один поток чтения источников без повторных вызовов, с отдельными снимками kind=week и kind=next-week" : kind === "next-week" ? "рекомендации на следующую календарную неделю (понедельник–воскресенье), kind=next-week" : "концерты, выступления и фестивали до конца 2026 года"} для ${scope.name}, scopeId=${scope.id}, часовой пояс ${scope.timezone}. Используй источники выбранной географии и учти языки, интересы и ограничения из актуального профиля и редактируемых промптов. Прочитай актуальные промпты /api/recommendations и полный список Telegram-источников активностей из Knowledge Personal Radar, включая публичные группы с разрешённым rich reader. ${scope.id === "chisinau" ? "Примени правила workflows/chisinau-activity-monitoring.md из Personal Radar: для CC_151 подтверждай русский язык самого события и соответствие профилю, для VoleiNet учитывай отмены и изменения игр. " : ""}Сохрани выбранные события в items, оценённые отказы с причиной в rejectedItems на странице «Рекомендации».`,
+        `Используй $activity-recommendations: обнови ${kind === "week" ? "рекомендации с сегодняшнего дня до воскресенья текущей недели и заодно на следующую календарную неделю (понедельник–воскресенье), используя один поток чтения источников без повторных вызовов, с отдельными снимками kind=week и kind=next-week" : kind === "next-week" ? "рекомендации на следующую календарную неделю (понедельник–воскресенье), kind=next-week" : `предстоящие концерты, выступления и фестивали за ${year} год, kind=${kind}. Сверь состав участников с музыкальным профилем. По concert-search.md разметь язык, международные гастроли, совпадения с профилем, трибьюты и фестивали`} для ${scope.name}, scopeId=${scope.id}, часовой пояс ${scope.timezone}. Используй источники выбранной географии и учти языки, интересы и ограничения из актуального профиля и редактируемых промптов. Прочитай актуальные промпты /api/recommendations и полный список Telegram-источников активностей из Knowledge Personal Radar, включая публичные группы с разрешённым rich reader. ${scope.id === "chisinau" ? "Примени правила workflows/chisinau-activity-monitoring.md из Personal Radar: для CC_151 подтверждай русский язык самого события и соответствие профилю, для VoleiNet учитывай отмены и изменения игр. " : ""}${scope.id === "belgrade" && !year ? "Проверь приглашения в прогулки, темы встреч и изменения у организаторов по belgrade-outings.md. Для фильтров отметь подтверждённые теги формата, языка и общения. " : ""}Сохрани выбранные события в items, оценённые отказы с причиной в rejectedItems, датированные встречи с открытыми вопросами в pendingItems на странице «Рекомендации».`,
       );
       setCopied(true);
       setError("");
@@ -1349,6 +1399,11 @@ export function Recommendations({
           <ListFilter size={14} />
           Не прошедшее фильтрацию ({rejected.length})
         </Button>
+        {pending.length > 0 && (
+          <Button onClick={() => setShowPending(true)}>
+            Нужно уточнить ({pending.length})
+          </Button>
+        )}
       </div>
       <p className="muted">
         Подборку обновляет модель по вашему запросу. Скопируйте запрос и
@@ -1358,7 +1413,7 @@ export function Recommendations({
         События размещены по дате начала. В календаре каждому отведён один час.
       </p>
       <div className="rec-tabs" role="tablist" aria-label="Период рекомендаций">
-        {(["week", "next-week", "concerts-2026"] as const).map((tab) => (
+        {recommendationKinds.map((tab) => (
           <button
             key={tab}
             role="tab"
@@ -1369,11 +1424,12 @@ export function Recommendations({
                 setView(null);
                 setError("");
                 setCopied(false);
+                setConcertFilter("");
                 onKindChange(tab);
               }
             }}
           >
-            {tab !== "concerts-2026" ? (
+            {!concertYear(tab) ? (
               <CalendarDays size={16} />
             ) : (
               <Music2 size={16} />
@@ -1382,7 +1438,7 @@ export function Recommendations({
               ? "Текущая неделя"
               : tab === "next-week"
                 ? "Следующая неделя"
-                : "Концерты и фестивали 2026"}
+                : `Концерты и фестивали ${concertYear(tab)}`}
           </button>
         ))}
       </div>
@@ -1404,7 +1460,7 @@ export function Recommendations({
               через модель.
             </p>
           )}
-          {kind !== "concerts-2026" ? (
+          {kind === "week" || kind === "next-week" ? (
             <>
               {!items.length && (
                 <Empty>
@@ -1475,6 +1531,28 @@ export function Recommendations({
                           )
                         }
                       />
+                    </label>
+                    <label
+                      className="rec-filter rec-social"
+                      title="Есть хотя бы два признака из четырёх — участие по одному, общее дело, время поговорить и регулярность"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={socialOnly}
+                        onChange={(e) => setSocialOnly(e.target.checked)}
+                      />
+                      Знакомства
+                    </label>
+                    <label
+                      className="rec-filter"
+                      title="Подтверждён русский язык программы или для участия можно обойтись без знания языка"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={accessibleOnly}
+                        onChange={(e) => setAccessibleOnly(e.target.checked)}
+                      />
+                      На русском или без языка
                     </label>
                     <div className="rec-hour-filter">
                       <label htmlFor="rec-start-hour">Начало с</label>
@@ -1553,8 +1631,26 @@ export function Recommendations({
             </>
           ) : (
             <>
-              <div className="rec-filters">{favoriteFilter}</div>
+              <div
+                className="rec-filters"
+                role="group"
+                aria-label="Отбор концертов и фестивалей"
+              >
+                {concertFilters.map(([tag, label]) => (
+                  <button
+                    key={tag}
+                    type="button"
+                    className="rec-filter rec-year-filter"
+                    aria-pressed={concertFilter === tag}
+                    onClick={() => setConcertFilter(tag)}
+                  >
+                    {label}
+                  </button>
+                ))}
+                {favoriteFilter}
+              </div>
               <RecommendationYear
+                key={`${scope.id}/${kind}/${concertFilter}/${onlyFavorites}`}
                 items={items}
                 timeZone={timeZone}
                 onHide={(item) => void changeVisibility(item)}
@@ -1573,6 +1669,36 @@ export function Recommendations({
           onClose={() => setUpdateDetails(null)}
         >
           <p className="rec-notes">{updateDetails}</p>
+        </Modal>
+      )}
+      {showPending && (
+        <Modal
+          wide
+          title="Нужно уточнить"
+          onClose={() => setShowPending(false)}
+        >
+          <p className="muted">
+            У этих встреч есть дата, но остались вопросы об участии. В календарь
+            они пока не включены.
+          </p>
+          <div className="rec-rejected-list">
+            {pending.map((item) => (
+              <article
+                key={JSON.stringify([item.startAt, item.sourceUrl, item.title])}
+                className="recommendation-card"
+              >
+                <small>
+                  {eventDateLabel(item.startAt, timeZone)} ·{" "}
+                  {groupLabels[item.group]}
+                </small>
+                <h3>{item.title}</h3>
+                <p>{item.question}</p>
+                <External href={item.eventUrl || item.sourceUrl}>
+                  {item.sourceName}
+                </External>
+              </article>
+            ))}
+          </div>
         </Modal>
       )}
       {showRejected && (

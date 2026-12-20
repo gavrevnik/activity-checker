@@ -1,4 +1,5 @@
 import { enqueueCatalogFeedback } from "@personal-radar/connectors/catalog-sync";
+import { outingIds } from "../shared/outing-scope.js";
 import { DatabaseSync } from "node:sqlite";
 import { normalizePersonalStatePatch } from "../shared/personal-state.js";
 import { randomUUID } from "node:crypto";
@@ -700,6 +701,7 @@ export class Store {
           enabled: [
             "manual",
             "allevents",
+            ...outingIds,
             "telegram",
             "fest-md",
             "iticket-md",

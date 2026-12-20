@@ -174,11 +174,11 @@ Provider metadata in `/bootstrap` also describes how Sources should present an i
 `belgrade` миграцией 041. Legacy scope сохраняется для исторических записей и
 внутренней архивации, но не предлагается отдельным флоу интерфейса.
 
-`GET /api/recommendations?scopeId=belgrade&kind=week` (kind по умолчанию week; допустимы week, next-week, concerts-2026)
+`GET /api/recommendations?scopeId=belgrade&kind=week` (kind по умолчанию week; допустимы week, next-week, concerts-2026, concerts-2027)
 возвращает `{settings: {revision,prompts}, snapshot, period, timeZone, hidden, favorites}`.
-`kind=concerts-2026` выбирает отдельную годовую вкладку.
+`kind=concerts-2026` и `kind=concerts-2027` выбирают независимые годовые снимки только для группы `concerts`.
 `period` для `week` — сегодня–воскресенье, для `next-week` — следующий понедельник–воскресенье в scope.timezone; годовой период —
-2026-01-01–2026-12-31. `snapshot=null`, если подборок ещё нет. Настройки общие
+с 1 января по 31 декабря года из `kind` включительно. `snapshot=null`, если подборок ещё нет. Настройки общие
 для географий и вкладок. GET не запускает синхронизацию или модель.
 Видимый snapshot исключает скрытое, истёкшие события и даты начала раньше сегодня.
 Исторический payload сохраняется для идемпотентности; ID/updatedAt не меняются от
@@ -272,7 +272,11 @@ method — `telegram|aggregator|web|snapshot`. Telegram выбирается п�
 enabled/domain/role/scope фильтрами и явным
 `access.method=personal_radar_mcp`, `access.tool=telegram_read_messages`.
 Группы с manual или legacy channel-only доступом не включаются автоматически.
-Локальное исключение мониторинга задаёт enabled=false.
+Локальное исключение мониторинга, архив и фильтр сообщества задают `enabled=false`.
+У Telegram могут быть поля `telegramKind`, `telegramPeer`, `audience: {count, checkedOn}`,
+`forumTopic: {id, title}` и `telegramSearch: {queries, checkOnEve}`. Численность отражает
+проверку на указанную дату. Подсказки для поиска по сообщениям и темы выводятся только
+для включённых источников. Границы основного мониторинга от подсказок не меняются.
 `other` содержит подключённые агрегаторы событий и LLM Web по metadata, даже если
 у LLM Web отсутствует API-подключение. `additional` — уникальные сайты из sourceUrl
 и eventUrl последних снимков трёх вкладок; ссылки на карты и Google Forms исключены.
@@ -321,10 +325,12 @@ usernames с IDs для штатного `/telegram-events/review`. Повтор
 
 
 `venue.afishaVenueUrl` (необязательная строка) — проверенная русская Afisha
-venue-page из canonical metadata.pages/locator. Клиент может передать её в
+venue-page из canonical metadata.pages/locator. В интерфейсе показывается ссылка
+на афишу. Для сбора рекомендаций её открывают во встроенном браузере Codex по
+[общему сценарию](../skills/activity-recommendations/references/afisha-fallback.md).
+При отдельно запрошенной облачной проверке URL можно передать в
 Personal Radar `afisha_read_events` либо `sections[].venueUrl` у
-`afisha_read_events_batch`; это read-only чтение, а не смена URL локального source
-или автоматический импорт. В интерфейсе показывается отдельная ссылка на афишу.
+`afisha_read_events_batch`. Эти методы выполняют чтение.
 
 ### Следующая неделя и Кишинёв
 
@@ -345,6 +351,15 @@ POST требует его точного совпадения. Миграция
 содержит ограничения частичных HTML/JS выдач. Web-first MD Knowledge records
 добавляются в `other` recommendations sources по roles и country/city metadata.
 Подробности: [коннекторы Молдовы](moldova-connectors.md).
+
+### Встречи, по которым нужно уточнение
+
+`POST /api/recommendations` принимает необязательный массив `pendingItems` с максимум
+300 записями. У каждой обязательны `title`, `group`, `sourceName`, `sourceUrl`,
+`startAt` и `question` длиной от 1 до 1000 символов. `eventUrl` и `endAt` по умолчанию
+пустые. Не передавайте оценку. GET возвращает актуальные записи в
+`snapshot.pendingItems` отдельно от календаря и отказов. На все три массива действуют
+проверки периода, группы, скрытия и дубликатов. Записи хранятся в JSON того же снимка.
 
 ### Отклонённые рекомендации
 

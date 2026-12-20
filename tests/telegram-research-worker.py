@@ -117,12 +117,20 @@ async def tests():
     result, requests = await run("topics", [], source=plain)
     assert not result["channels"][0]["isForum"] and not requests and result["requestCount"] == 1
 
-    # Selected topic replies are excluded by the common policy.
-    reply = message(99, reply_to=types.MessageReplyHeader(reply_to_msg_id=42, forum_topic=True))
-    ad = message(98); ad.message = "#реклама рассылка"
-    result, requests = await run("topic_posts", [page([reply, ad], 2)], topicId="42", excludeReplies=True)
+    # A bare reference to the chosen topic is how Telegram routes a new post.
+    # Replies to participants, quotes and the other mandatory filters still apply.
+    direct = message(100, reply_to=types.MessageReplyHeader(reply_to_msg_id=42, forum_topic=True))
+    reply = message(99, reply_to=types.MessageReplyHeader(reply_to_msg_id=60, reply_to_top_id=42, forum_topic=True))
+    ad = message(98, reply_to=direct.reply_to); ad.message += " #реклама"
+    short = message(97, reply_to=direct.reply_to); short.message = "Идём завтра?"
+    quote = message(96, reply_to=types.MessageReplyHeader(reply_to_msg_id=42, forum_topic=True, quote=True, quote_text="цитата"))
+    other_reply = message(95, reply_to=types.MessageReplyHeader(reply_to_msg_id=60, forum_topic=True))
+    result, requests = await run("topic_posts", [page([direct, reply, ad, short, quote, other_reply, service], 7)], topicId="42", excludeReplies=True)
     assert isinstance(requests[0], functions.messages.GetRepliesRequest) and requests[0].msg_id == 42
-    assert result["channels"][0]["returnedCount"] == 0
+    row = result["channels"][0]
+    assert [post["id"] for post in row["posts"]] == ["100"]
+    assert row["posts"][0]["isReply"] is False
+    assert row["filterBreakdown"] == {"reply": 3, "adDisclosure": 1, "minTextLength": 1, "service": 1}
     # Context pagination advances across service messages and returns a safe cursor.
     result, requests = await run("topic_posts", [page([service] + [message(i) for i in range(19, 10, -1)], 11),
         page([message(10)], 11)], topicId="42", maxMessagesPerChannel=10)

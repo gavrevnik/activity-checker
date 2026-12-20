@@ -13,6 +13,7 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Store } from "../server/store.js";
 import { Recommendations } from "../server/recommendations.js";
+import { TelegramEvents } from "../server/telegram-events.js";
 import { profileSourceKey } from "../server/radar-profile.js";
 import { disableSampleFilters } from "../shared/profile-filters.js";
 import { Profile } from "../src/Profile.js";
@@ -84,6 +85,13 @@ beforeEach(() => {
 afterEach(() => {
   store.close();
   rmSync(root, { recursive: true, force: true });
+});
+
+it("updates the Telegram review fingerprint when shared preferences change", () => {
+  const events = new TelegramEvents(store);
+  const before = events.profileFingerprint();
+  records("Updated shared activity criterion");
+  expect(events.profileFingerprint()).not.toBe(before);
 });
 
 it("reads canonical preferences, retains criteria and never modifies SQL on reads", () => {

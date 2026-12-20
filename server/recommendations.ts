@@ -6,6 +6,8 @@ import type { Store } from "./store.js";
 import { recommendationSearchSources } from "./recommendation-sources.js";
 import { fromLocalDateTime, localDay } from "../shared/dates.js";
 import {
+  concertYear,
+  recommendationKinds,
   defaultRecommendationPrompts,
   personalRecommendationInputSchema,
   type PersonalRecommendation,
@@ -14,6 +16,7 @@ import {
   recommendationPeriod,
   recommendationPromptsSchema,
   type RecommendationInput,
+  type PendingRecommendation,
   type RecommendationSettings,
   recommendationExpired,
   recommendationDay,
@@ -319,11 +322,13 @@ export class Recommendations {
         .filter((row) => row.hidden === 1)
         .flatMap((row) => recommendationIdentityKeys(row.item, timeZone)),
     );
-    const visible = (item: RecommendationSnapshot["items"][number]) =>
+    const visible = (
+      item: RecommendationSnapshot["items"][number] | PendingRecommendation,
+    ) =>
       recommendationDay(item.startAt, timeZone) >=
         (period.startDate > today ? period.startDate : today) &&
       recommendationDay(item.startAt, timeZone) <= period.endDate &&
-      (snapshot.kind !== "concerts-2026" || item.group === "concerts") &&
+      (!concertYear(snapshot.kind) || item.group === "concerts") &&
       !recommendationExpired(item, now, timeZone) &&
       !recommendationIdentityKeys(item, timeZone).some((key) =>
         hiddenKeys.has(key),
@@ -354,6 +359,13 @@ export class Recommendations {
     return {
       ...snapshot,
       items,
+      pendingItems: snapshot.pendingItems?.filter(
+        (item) =>
+          visible(item) &&
+          !sessionIdentityKeys(item, timeZone).some((key) =>
+            acceptedKeys.has(key),
+          ),
+      ),
       rejectedItems: rejectedItems.filter(
         (item) =>
           !sessionIdentityKeys(item, timeZone).some((key) =>
@@ -457,17 +469,21 @@ export class Recommendations {
         data.endDate !== period.endDate
       )
         throw Error("Период изменился; перечитайте текущие даты");
+      const allItems = [
+        ...data.items,
+        ...(data.rejectedItems || []),
+        ...(data.pendingItems || []),
+      ];
       if (
-        [...data.items, ...(data.rejectedItems || [])].some(
+        allItems.some(
           (item) =>
             recommendationDay(item.startAt, timeZone) < data.startDate ||
             recommendationDay(item.startAt, timeZone) > data.endDate ||
             recommendationExpired(item, now, timeZone) ||
-            (data.kind === "concerts-2026" && item.group !== "concerts"),
+            (concertYear(data.kind) && item.group !== "concerts"),
         )
       )
         throw Error("Событие вне периода или группы рекомендаций");
-      const allItems = [...data.items, ...(data.rejectedItems || [])];
       const identities = new Set<string>();
       for (const item of allItems) {
         const itemKeys = sessionIdentityKeys(item, timeZone);
@@ -537,11 +553,9 @@ export function registerRecommendationsApi(
   );
   app.get("/api/recommendations/sources", (req, res) => {
     const scopeId = z.string().min(1).parse(req.query.scopeId);
-    const items = [
-      service.latest(scopeId, "week"),
-      service.latest(scopeId, "next-week"),
-      service.latest(scopeId, "concerts-2026"),
-    ].flatMap((snapshot) => snapshot?.items || []);
+    const items = recommendationKinds.flatMap(
+      (kind) => service.latest(scopeId, kind)?.items || [],
+    );
     res.json(recommendationSearchSources(store, scopeId, items, knowledgeRoot));
   });
   app.put("/api/recommendations/settings", (req, res) =>

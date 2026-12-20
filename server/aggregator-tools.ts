@@ -11,6 +11,10 @@ export const AGGREGATOR_HOSTS: Record<string, ReadonlySet<string>> = {
   afisha: new Set(["afisha.rs", "www.afisha.rs"]),
   "belgrade-beat": new Set(["belgrade-beat.com", "www.belgrade-beat.com"]),
   "serbia-travel": new Set(["serbia.travel", "www.serbia.travel"]),
+  frka: new Set(["www.frka.top"]),
+  kuddalje: new Set(["kuddalje.rs"]),
+  "explore-serbia": new Set(["explore-serbia.rs"]),
+  "trinity-wine": new Set(["trinity-method.com"]),
   allevents: new Set(["allevents.in", "www.allevents.in"]),
 };
 export const scopeInput = z

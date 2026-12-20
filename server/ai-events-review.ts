@@ -13,6 +13,7 @@ import {
 } from "../shared/ai-events-review.js";
 import { entitySchema, type Entity } from "../shared/model.js";
 import { localDay } from "../shared/dates.js";
+import { inActivityScope } from "../shared/outing-scope.js";
 import { digest } from "./normalize.js";
 import type { Store } from "./store.js";
 import type { TelegramEvent } from "../shared/telegram-events.js";
@@ -227,8 +228,7 @@ export class AiEventsReview {
           !event.reaction &&
           !event.skipped &&
           !event.favorite &&
-          event.country === scope.country &&
-          (!scope.city || event.city === scope.city) &&
+          inActivityScope(event, scope) &&
           !!event.startAt &&
           (event.startAt.length === 10
             ? event.startAt >= today

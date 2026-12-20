@@ -32,6 +32,7 @@ import {
   type Scope,
   type SourceView,
 } from "../shared/model";
+import { inActivityScope } from "../shared/outing-scope";
 import { localDay, periodDateRange } from "../shared/dates";
 import {
   Button,
@@ -490,8 +491,7 @@ export function Activities({
       entities.filter(
         (e) =>
           !e.demo &&
-          e.country === scope.country &&
-          (!scope.city || e.city === scope.city),
+          inActivityScope(e, scope),
       ),
     [entities, scope],
   );

@@ -141,6 +141,10 @@ describe("providers", () => {
       afisha: ["url"],
       tickets: ["url", "keyword"],
       "serbia-travel": ["scope", "url", "keyword"],
+      frka: ["scope"],
+      kuddalje: ["scope"],
+      "explore-serbia": ["scope"],
+      "trinity-wine": ["scope"],
       allevents: ["url", "keyword"],
       "fest-md": ["url"],
       "iticket-md": ["url"],
@@ -163,7 +167,7 @@ describe("providers", () => {
     });
   });
   it("runs ordinary API aggregators globally without using the legacy enabled flag", async () => {
-    const selected = ["afisha", "belgrade-beat", "tickets", "serbia-travel"];
+    const selected = ["afisha", "belgrade-beat", "tickets", "serbia-travel", "frka", "kuddalje", "explore-serbia", "trinity-wine"];
     const syncMocks = selected.map((id) =>
       vi.spyOn(getProvider(id), "sync").mockResolvedValue({ items: [] }),
     );

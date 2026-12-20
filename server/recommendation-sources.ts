@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import type { Store } from "./store.js";
 import { providers } from "./providers/registry.js";
-import { readTelegramMonitoringSettings } from "./telegram-monitoring-settings.js";
+import { unavailableTelegramSources } from "./telegram-monitoring-settings.js";
 import { telegramUsername } from "../shared/telegram-monitoring.js";
 import type {
   RecommendationItem,
@@ -96,6 +96,17 @@ const channelSchema = z.object({
     .object({
       username: z.string().nullish(),
       description: z.string().nullish(),
+      external_ids: z
+        .object({ telegram_peer: z.string().regex(/^\d+$/).optional() })
+        .nullish(),
+      participants_count: z.number().int().min(0).nullish(),
+      checked_on: z.iso.date().nullish(),
+      forum_topic: z
+        .object({
+          id: z.string().regex(/^[1-9]\d*$/),
+          title: z.string().min(1),
+        })
+        .optional(),
     })
     .passthrough(),
 });
@@ -114,6 +125,19 @@ const httpUrl = (value: string) => {
 const host = (value: string) => {
   const url = httpUrl(value);
   return url ? new URL(url).hostname.replace(/^www\./, "") : "";
+};
+
+// Search within already selected sources only. These terms supplement incremental reads.
+const invitationQueries: Record<string, string[]> = {
+  etobalkanydetka: ["#дружескийхайк", "перенос", "отмена"],
+  travel_serbia: ["присоединиться", "кто с нами", "завтра", "попутчики"],
+  justbalkans: ["хайкинг", "трансфер", "перенос"],
+  obitaniya_sreda: ["импровизация", "пение", "обсуждение", "новичкам"],
+  splav_serbia: ["наблюдение", "поход", "есть места"],
+  turizamserbia: ["подъём", "гид", "пешком"],
+  tourserbia: ["прогулка", "пешком", "трансфер"],
+  serbia_progulki: ["прогулка", "встречи", "маршрут"],
+  anticafe_rs: ["караоке", "киноклуб"],
 };
 
 // Untagged legacy sources retain their Serbia scope; never leak them into a new country.
@@ -140,9 +164,7 @@ export function recommendationSearchSources(
   root = knowledgeRoot,
 ): RecommendationSourcesView {
   const scope = store.scope(scopeId);
-  const excluded = new Set(
-    readTelegramMonitoringSettings(store.db).excludedChannels,
-  );
+  const excluded = unavailableTelegramSources(store.db);
   let knowledgeWeb: RecommendationSearchSource[] = [];
   let telegram: RecommendationSearchSource[] = [],
     venues: RecommendationSearchSource[] = [],
@@ -200,24 +222,72 @@ export function recommendationSearchSources(
         !sourceMatchesScope(raw, scope)
       )
         continue;
-      const channel = channelSchema.parse(raw);
+      const channel = channelSchema.parse(
+        raw.record_path
+          ? JSON.parse(
+              readIndex(root, z.string().parse(raw.record_path), ".json"),
+            )
+          : raw,
+      );
+      if (
+        channel.id !== raw.id ||
+        channel.locator !== raw.locator ||
+        channel.metadata.username !== raw.metadata.username
+      )
+        throw Error("Inconsistent Telegram source");
       const username = telegramUsername(
         channel.metadata.username || channel.locator,
       );
       const key = username || channel.id;
       if (unique.has(key)) continue;
-      const enabled = !excluded.has(username);
+      const enabled =
+        !excluded.usernames.has(username) &&
+        !excluded.peers.has(channel.metadata.external_ids?.telegram_peer || "");
+      const queries =
+        enabled &&
+        scope.country === "RS" &&
+        Object.hasOwn(invitationQueries, username)
+          ? invitationQueries[username]
+          : null;
       unique.set(key, {
         id: channel.id,
         name: channel.name,
         url: httpUrl(channel.locator),
         method: "telegram",
         enabled,
+        telegramKind: raw.metadata.telegram_kind,
+        telegramPeer: channel.metadata.external_ids?.telegram_peer,
+        ...(enabled && channel.metadata.forum_topic
+          ? { forumTopic: channel.metadata.forum_topic }
+          : {}),
+        ...(channel.metadata.participants_count != null &&
+        channel.metadata.checked_on
+          ? {
+              audience: {
+                count: channel.metadata.participants_count,
+                checkedOn: channel.metadata.checked_on,
+              },
+            }
+          : {}),
+        ...(queries
+          ? {
+              telegramSearch: {
+                queries: [...queries],
+                checkOnEve: [
+                  "travel_serbia",
+                  "etobalkanydetka",
+                  "justbalkans",
+                  "splav_serbia",
+                  "serbia_progulki",
+                ].includes(username),
+              },
+            }
+          : {}),
         description: enabled
           ? channel.summary ||
             channel.metadata.description ||
             (username ? "@" + username : "")
-          : "Исключён в настройках мониторинга Telegram",
+          : "Исключён из мониторинга Telegram настройками, архивом или фильтром",
       });
     }
     telegram = [...unique.values()].sort((a, b) =>

@@ -18,6 +18,7 @@ import { saveTelegramMonitoringSettings } from "../server/telegram-monitoring-se
 import { defaultTelegramMonitoringSettings } from "../shared/telegram-monitoring.js";
 import type { RecommendationItem } from "../shared/recommendations.js";
 import { RecommendationSourcesList } from "../src/Recommendations.js";
+import { prepareRecommendationTelegramSources } from "../server/recommendation-setup.js";
 
 let store: Store, root: string;
 const channel = (id: string, username = id) => ({
@@ -142,6 +143,88 @@ it("includes explicitly readable public groups in their scope without enabling m
   expect(
     recommendationSearchSources(store, "belgrade", [], root).telegram,
   ).toEqual([]);
+});
+
+it("prepares only requested public sources with audience evidence and keeps targeted reads within the active scope", () => {
+  const group = {
+    ...channel("walks", "travel_serbia"),
+    metadata: {
+      telegram_kind: "group",
+      country: "RS",
+      username: "travel_serbia",
+      external_ids: { telegram_peer: "991" },
+    },
+    access: { method: "personal_radar_mcp", tool: "telegram_read_messages" },
+    record_path: "knowledge/indexes/walks.json",
+  };
+  const detail = {
+    ...group,
+    metadata: {
+      ...group.metadata,
+      checked_on: "2026-12-12",
+      participants_count: 650,
+      forum_topic: { id: "42", title: "Встречи" },
+    },
+  };
+  writeFileSync(join(root, group.record_path), JSON.stringify(detail));
+  catalog([
+    [
+      channel("hike", "etobalkanydetka"),
+      group,
+      channel("reserve", "anticafe_rs"),
+    ],
+  ]);
+  saveTelegramMonitoringSettings(store.db, {
+    ...defaultTelegramMonitoringSettings(),
+    excludedChannels: ["anticafe_rs"],
+  });
+  const list = recommendationSearchSources(
+    store,
+    "belgrade",
+    [],
+    root,
+  ).telegram;
+  expect(list.find((x) => x.id === "reserve")?.telegramSearch).toBeUndefined();
+  expect(list.find((x) => x.id === "hike")?.telegramSearch?.queries).toContain(
+    "#дружескийхайк",
+  );
+  expect(list.find((x) => x.id === "walks")).toMatchObject({
+    forumTopic: { id: "42" },
+    telegramSearch: { checkOnEve: true },
+    audience: { count: 650 },
+  });
+  expect(() =>
+    prepareRecommendationTelegramSources(
+      store,
+      "belgrade",
+      root,
+      new Set(["reserve"]),
+    ),
+  ).toThrow(/Не все/);
+  const selected = new Set(["walks"]);
+  expect(
+    prepareRecommendationTelegramSources(store, "belgrade", root, selected)
+      .created,
+  ).toBe(1);
+  expect(
+    prepareRecommendationTelegramSources(store, "belgrade", root, selected)
+      .created,
+  ).toBe(0);
+  expect(store.entities()).toHaveLength(1);
+  expect(store.entities()[0]).toMatchObject({
+    memberCount: 650,
+    knownIds: { telegram: "991" },
+  });
+  store.setState(store.entities()[0].id, { archived: true });
+  const archived = recommendationSearchSources(
+    store,
+    "belgrade",
+    [],
+    root,
+  ).telegram.find((c) => c.id === "walks");
+  expect(archived?.enabled).toBe(false);
+  expect(archived?.telegramSearch).toBeUndefined();
+  expect(archived?.forumTopic).toBeUndefined();
 });
 
 it("refreshes Knowledge on each read and uses live provider metadata for aggregators and LLM Web", () => {

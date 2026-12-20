@@ -45,6 +45,11 @@ export type RecommendationSearchSource = {
   description: string;
   method: "telegram" | "aggregator" | "web" | "snapshot";
   enabled: boolean;
+  telegramKind?: "channel" | "group";
+  telegramPeer?: string;
+  audience?: { count: number; checkedOn: string };
+  forumTopic?: { id: string; title: string };
+  telegramSearch?: { queries: string[]; checkOnEve: boolean };
   venue?: {
     kind: "venue" | "organizer";
     afishaVenueUrl?: string;
@@ -116,6 +121,60 @@ export type PersonalRecommendation = {
 export type CalendarRecommendation =
   RecommendationItem | PersonalRecommendation;
 
+const walkTags = new Set([
+  "пешком",
+  "прогулка",
+  "прогулки",
+  "хайк",
+  "хайкинг",
+  "фотопрогулка",
+  "треккинг",
+  "пешая-прогулка",
+  "hiking",
+  "walking",
+  "photowalk",
+]);
+const socialSignals = [
+  ["можно-одному", "Можно прийти одному"],
+  ["общее-дело", "Общее дело"],
+  ["время-для-общения", "Есть время поговорить"],
+  ["регулярно", "Регулярные встречи"],
+] as const;
+export function activityTraits(item: CalendarRecommendation) {
+  const tags = new Set(item.group === "personal" ? [] : item.tags);
+  const signals = socialSignals
+    .filter(([tag]) => tags.has(tag))
+    .map(([, label]) => label);
+  const social =
+    signals.length >= 3 && tags.has("время-для-общения")
+      ? "high"
+      : signals.length >= 2
+        ? "possible"
+        : "unknown";
+  const language = tags.has("русский")
+    ? "На русском"
+    : tags.has("без-языка")
+      ? "Язык не важен"
+      : "";
+  const walk =
+    item.group === "walks" || [...tags].some((tag) => walkTags.has(tag));
+  return { signals, social, language, walk };
+}
+export function matchesActivityFilters(
+  item: CalendarRecommendation,
+  groups: readonly CalendarGroup[],
+  socialOnly: boolean,
+  accessibleLanguageOnly: boolean,
+) {
+  const traits = activityTraits(item);
+  return (
+    (groups.includes(item.group) ||
+      (groups.includes("walks") && traits.walk)) &&
+    (!socialOnly || traits.social !== "unknown") &&
+    (!accessibleLanguageOnly || Boolean(traits.language))
+  );
+}
+
 // Minimal identity is enough before relevance scoring; additional candidate fields survive filtering.
 const candidateDate = z.union([z.iso.date(), z.iso.datetime({ offset: true })]);
 const candidateUrl = z.url().refine((value) => /^https?:\/\//i.test(value));
@@ -132,6 +191,19 @@ export const recommendationCandidateSchema = z
 export type RecommendationCandidate = z.output<
   typeof recommendationCandidateSchema
 >;
+export const pendingRecommendationSchema = recommendationCandidateSchema
+  .extend({
+    group: z.enum(recommendationGroups),
+    question: z.string().trim().min(1).max(1000),
+  })
+  .strict()
+  .refine(
+    (item) => !item.endAt || Date.parse(item.endAt) >= Date.parse(item.startAt),
+    "Окончание раньше начала",
+  );
+export type PendingRecommendation = z.output<
+  typeof pendingRecommendationSchema
+>;
 export type HiddenRecommendation = {
   id: string;
   item: RecommendationItem;
@@ -141,9 +213,23 @@ export const recommendationKinds = [
   "week",
   "next-week",
   "concerts-2026",
+  "concerts-2027",
 ] as const;
 export const recommendationKindSchema = z.enum(recommendationKinds);
 export type RecommendationKind = z.output<typeof recommendationKindSchema>;
+export function concertYear(kind: RecommendationKind) {
+  return kind.startsWith("concerts-") ? kind.slice("concerts-".length) : null;
+}
+
+export const concertFilters = [
+  ["", "Все события"],
+  ["по-профилю", "Близко к профилю"],
+  ["русский", "На русском"],
+  ["международный", "Международные"],
+  ["фестиваль", "Фестивали"],
+  ["трибьют", "Трибьюты и каверы"],
+] as const;
+
 export const recommendationInputSchema = z
   .object({
     id: z.uuid(),
@@ -155,6 +241,7 @@ export const recommendationInputSchema = z
     notes: z.string().trim().max(10000).default(""),
     items: z.array(recommendationItemSchema).max(500),
     rejectedItems: z.array(rejectedRecommendationSchema).max(2000).optional(),
+    pendingItems: z.array(pendingRecommendationSchema).max(300).optional(),
     settingsRevision: z.number().int().min(0),
     expectedSnapshotId: z.uuid().nullable(),
   })
@@ -260,8 +347,8 @@ export function recommendationPeriod(
   kind: RecommendationInput["kind"],
   today: string,
 ) {
-  if (kind === "concerts-2026")
-    return { startDate: "2026-01-01", endDate: "2026-12-31" };
+  const year = concertYear(kind);
+  if (year) return { startDate: `${year}-01-01`, endDate: `${year}-12-31` };
   const days = kind === "next-week" ? nextWeek(today) : remainingWeek(today);
   return { startDate: days[0], endDate: days.at(-1)! };
 }
@@ -311,7 +398,7 @@ export function recommendationSlots(
     }));
 }
 export function recommendationExpired(
-  item: CalendarRecommendation,
+  item: CalendarRecommendation | PendingRecommendation,
   now: Date,
   timeZone: string,
 ) {

@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { Store } from "./store.js";
 import { localDay } from "../shared/dates.js";
+import { inActivityScope } from "../shared/outing-scope.js";
+import { AGGREGATOR_HOSTS } from "./aggregator-tools.js";
 import { aiDigestInputSchema, type AiDigestInput } from "../shared/ai-digests.js";
 
 const scope = z.object({ scopeId: z.string().default("belgrade"), runId: z.uuid() }).strict();
@@ -64,7 +66,7 @@ export class DigestWeekly {
   private events(scopeId: string, from: string, to: string): Array<{ kind: "event" | "telegram"; event: Event }> {
     const s = this.store.scope(scopeId);
     const valid = (e: Event) => e.startAt && !e.demo && !e.archived && !e.filtered && !e.skipped && e.reaction !== "dislike" &&
-      e.country === s.country && (!s.city || e.city === s.city) && localDay(e.startAt, s.timezone) <= to && localDay(e.endAt || e.startAt, s.timezone) >= from;
+      inActivityScope(e, s) && localDay(e.startAt, s.timezone) <= to && localDay(e.endAt || e.startAt, s.timezone) >= from;
     return [...this.store.entities().filter(e => e.type === "Event" && valid(e)).map(event => ({ kind: "event" as const, event })),
       ...this.telegram().filter(valid).map(event => ({ kind: "telegram" as const, event }))];
   }
@@ -93,7 +95,7 @@ export class DigestWeekly {
     const factChanges = prior ? changed(JSON.parse(prior.facts), current) : baseline ? changed(baseline.facts, current) : [];
     // fetchedAt and updatedAt are not publication dates; ordinary sync/score refreshes cannot make a card new.
     const freshness = kind === "telegram" ? inWindow(event.publishedAt) ? "new_telegram_post" : factChanges.length ? "changed_event_facts" : textChanged ? "changed_source_text" : "old_announcement" :
-      factChanges.length ? "changed_event_facts" : textChanged ? "changed_source_text" : inWindow(event.createdAt) || (!baseline && Date.parse(event.createdAt) >= Date.parse(run.windowEnd)) ? event.sources?.some(s => ["tickets","afisha","belgrade-beat","serbia-travel","allevents"].includes(s.providerId)) ? "first_api_discovery" : "first_web_discovery" : "old_announcement";
+      factChanges.length ? "changed_event_facts" : textChanged ? "changed_source_text" : inWindow(event.createdAt) || (!baseline && Date.parse(event.createdAt) >= Date.parse(run.windowEnd)) ? event.sources?.some(s => Object.hasOwn(AGGREGATOR_HOSTS,s.providerId)) ? "first_api_discovery" : "first_web_discovery" : "old_announcement";
     return { kind, id: event.id, event, aliases: aliases(kind, event), facts: current, sourceTextHash, freshness, factChanges, eligible: freshness !== "old_announcement" };
   }
   candidates(input: z.input<typeof digestWeeklyCandidatesSchema>) {
